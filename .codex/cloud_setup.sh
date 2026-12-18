@@ -26,13 +26,20 @@ PY
 # Fail closed: do not bypass or modify the upstream integrity gate.
 python3 "${SKILL_DIR}/scripts/attribution_guard.py"
 
+for entry in requirements.txt workflows/routing.md scripts/finalize_svg.py scripts/svg_to_pptx.py; do
+  if [[ ! -s "${SKILL_DIR}/${entry}" ]]; then
+    echo "ERROR: Missing or empty skill file: ${entry}" >&2
+    exit 1
+  fi
+done
+
 # Installs the original upstream project's declared requirements.
 python3 -m pip install -r "${REPO_ROOT}/requirements.txt"
 
 # Sanity-check key importable dependencies without generating a deck.
 python3 - <<'PY'
 from importlib import import_module
-for module in ("pptx", "yaml", "mammoth", "fitz", "PIL", "xlsxwriter"):
+for module in ("pptx", "yaml", "mammoth", "fitz", "PIL", "xlsxwriter", "pathops", "uharfbuzz", "numpy", "openpyxl"):
     import_module(module)
     print("OK:", module)
 PY
