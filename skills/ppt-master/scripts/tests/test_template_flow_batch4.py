@@ -84,6 +84,8 @@ class TemplateFlowBatch4Tests(unittest.TestCase):
                 (self.root / 'project-layout', 'layout', 'design_spec.layout.TODO.md'),
                 (library / 'example', 'deck', 'design_spec.md'),
                 (library.parent / 'layouts/example', 'layout', 'design_spec.md'),
+                (library.parent / 'local/decks/example', 'deck', 'design_spec.md'),
+                (library.parent / 'local/layouts/example', 'layout', 'design_spec.md'),
                 (library / 'escaped/project', 'deck', 'design_spec.deck.TODO.md'),
             ):
                 with self.subTest(destination=destination):
@@ -203,7 +205,13 @@ class TemplateFlowBatch4Tests(unittest.TestCase):
                     f'<text id="index-{i}" {metadata} x="140" y="{250 + i * 90}" font-size="40">0{i}</text>'
                     for i in range(4))))
                 result = SVGQualityChecker().check_file(str(path))
-                recurrence = [issue for issue in result['errors'] if 'typography-size recurrence:' in issue]
+                blocking_recurrence = [
+                    issue for issue in result['errors'] if 'typography-size recurrence' in issue
+                ]
+                self.assertEqual(blocking_recurrence, [], result)
+                recurrence = [
+                    issue for issue in result['warnings'] if 'typography-size recurrence review:' in issue
+                ]
                 self.assertEqual(bool(recurrence), layer is None, result)
 
 

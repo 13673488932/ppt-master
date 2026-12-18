@@ -23,11 +23,11 @@ Before starting the agent, keep these three directories separate:
 
 | Directory | What it is | Where it comes from |
 |---|---|---|
-| **Installed skill directory** | The PPT Master package containing `SKILL.md`, `requirements.txt`, workflows, and scripts | In a full-repository clone or repository ZIP, this is `skills/ppt-master/`; a marketplace/plugin installation or skill-only release ZIP has its own installed or extracted location |
+| **Installed skill directory** | The PPT Master package containing `SKILL.md`, `requirements.txt`, workflows, and scripts | In a full-repository clone or repository ZIP, this is `skills/ppt-master/`; in a skill-only release ZIP, this is the inner `ppt-master/skills/ppt-master/` directory; a marketplace/plugin installation uses its own host-managed location |
 | **Working folder** | A persistent, writable folder that you open in the agent | For a full-repository clone or repository ZIP, normally the repository root; for skill-only installation, choose your own folder—it does not have to be the installed skill directory |
 | **Active project** | One generation run's sources, authored SVG, reports, backups, and exports | The agent initializes it under `<working-folder>/projects/<generated-project-name>/` and reports the exact path |
 
-Every installation path needs Python 3.10+ and an installed, authenticated agent host that can read and write the working folder and run shell commands. For a full-repository clone or repository ZIP, install dependencies from the repository root:
+Every installation path needs Python 3.10–3.14 and an installed, authenticated agent host that can read and write the working folder and run shell commands. For a full-repository clone or repository ZIP, install dependencies from the repository root:
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -40,6 +40,37 @@ python3 -m pip install -r "<installed-skill-dir>/requirements.txt"
 ```
 
 The `npx skills add hugohe3/ppt-master` installation path also requires a working `npx` command, normally supplied with Node.js/npm; the repository does not specify a Node/npm minimum version. A host's own `/plugin install` command does not use that `npx` path. After installation, start the agent in the **working folder**, not in the host-managed skill cache. The execution entry point resolves the installed skill separately. Installation choices are listed in [Quick Start](../README.md#quick-start); runtime discipline is defined in [`SKILL.md`](../skills/ppt-master/SKILL.md).
+
+### Manual single-directory skill install
+
+If your agent loads skills from a local `skills/` directory (denoted `<agent-skills-dir>` below) and you do not use `npx skills add` or `/plugin install`, install **only** the self-contained `skills/ppt-master/` directory rather than cloning the whole repository directly into `<agent-skills-dir>/ppt-master/`:
+
+- The repository root is a workspace checkout (`AGENTS.md` / `CLAUDE.md`, `docs/`, `projects/`) and has no top-level `SKILL.md` (`SKILL.md` sits at `skills/ppt-master/SKILL.md`), so skill loaders that expect `<skill-dir>/SKILL.md` directly will miss it, while `.git/` and non-skill workspace files are pulled into your `skills/` folder. Running `git sparse-checkout` inside `<agent-skills-dir>/ppt-master/` also keeps `.git/` and leaves `SKILL.md` nested under `skills/ppt-master/`.
+
+Choose one of two clean single-directory layouts:
+
+1. **From the skill-only release ZIP (recommended — no Git, smallest footprint)**:
+   - Download `ppt-master-skill-*.zip` from [Releases](https://github.com/hugohe3/ppt-master/releases) and extract it with your OS archive tool (avoid asking an agent to copy files piecemeal, which can leave an incomplete copy).
+   - Copy or move the entire inner `ppt-master/skills/ppt-master/` folder — not the outer `ppt-master/` directory — to `<agent-skills-dir>/ppt-master/`.
+   - Install dependencies: `python3 -m pip install -r "<agent-skills-dir>/ppt-master/requirements.txt"` (use `python` on Windows if `python3` is unavailable).
+2. **Optional — link from an external Git clone (keeps `update_repo.py` updates working)**:
+   - Requires a host that follows directory links and can read files outside `<agent-skills-dir>`.
+   - Clone the repository to an ordinary folder outside `<agent-skills-dir>` (denoted `<repo-root>` below). Make sure `<agent-skills-dir>` exists and `<agent-skills-dir>/ppt-master` does **not** already exist (move or remove any previous copy first; otherwise `ln -s` nests the link inside the existing directory and PowerShell `Junction` errors).
+   - Link only `<repo-root>/skills/ppt-master` using absolute paths:
+
+   ```bash
+   # macOS / Linux
+   ln -s "<repo-root>/skills/ppt-master" "<agent-skills-dir>/ppt-master"
+   ```
+
+   ```powershell
+   # Windows (PowerShell — directory junction requires no Administrator privileges)
+   New-Item -ItemType Junction -Path "<agent-skills-dir>\ppt-master" -Target "<repo-root>\skills\ppt-master"
+   ```
+
+   - Install dependencies with `python3 -m pip install -r "<agent-skills-dir>/ppt-master/requirements.txt"` (equivalent to `<repo-root>/requirements.txt`; use `python` on Windows if `python3` is unavailable). Later updates continue to work via `python3 "<repo-root>/skills/ppt-master/scripts/update_repo.py"`. If you use a `.env` file for image/search keys, place it in your **working folder** or `~/.ppt-master/.env` rather than relying on `<repo-root>/.env`.
+
+**Quick layout check**: confirm that `<agent-skills-dir>/ppt-master/SKILL.md` and `<agent-skills-dir>/ppt-master/workflows/routing.md` both exist directly inside the installed directory and that no `.git` directory sits there, then start your agent in a separate **working folder** (not inside `<agent-skills-dir>`).
 
 ---
 
@@ -70,7 +101,7 @@ A created template lives in one of two places:
 
 | Location | Path | Notes |
 |---|---|---|
-| **Registered in the skill library** | `skills/ppt-master/templates/<kind>/<id>/` | Portable workspace plus global registration, so it appears when you ask "what templates are available?" |
+| **Registered in the skill library** | `skills/ppt-master/templates/local/<kind>/<id>/` | Git-ignored personal workspace plus local index registration, so it appears when you ask "what templates are available?" |
 | **Under projects** | `projects/<name>/` | A shared qualified-spec root without global registration; all four kinds may coexist, with Layout taking structural precedence over Deck |
 
 Default Generate shows the template choice inside Stage 1, beside the communication contract. A template never rewrites the communication goal; template facts already in context, such as an exact root's kind and canvas, may inform only the recommended canvas and page range. Ordinary requests start with free design; explicit template intent or any exact root starts in template mode, and the user can always switch. To offer another result, supply its exact **workspace-root path** in chat: an unregistered root appears in the specified-root dropdown, while an exact registered match resolves back to its kind dropdown. Exactly one supplied root may be preselected; multiple supplied roots remain unselected candidates. Each kind may appear once; Layout and Deck may coexist, with Layout supplying structure. A multi-kind project root is selected atomically. One confirmation closes communication and template choice together. Only then are selected roots validated and installed; template-aware planning begins in final Stage 2. A bare template name never resolves to a workspace. A project root can be reused directly by another project; moving one contribution into the library changes its spec filename placement and adds registration.
@@ -175,7 +206,7 @@ Full guide → [Audio Narration & Video Export](./audio-narration.md)
 
 ## Use a cloned voice
 
-Bring your own cloned voice from ElevenLabs / MiniMax / Qwen / CosyVoice and have the whole deck narrated in *your* voice (or a presenter's, with permission). Clone once in the provider's console, then pass the `voice_id` — PPT Master reads every slide's notes in that voice and embeds the result back into the PPTX.
+Bring your own cloned voice from ElevenLabs / MiniMax / Qwen / CosyVoice / OpenAI (recording-based voices, eligible accounts) and have the whole deck narrated in *your* voice (or a presenter's, with permission). Clone once in the provider's console, then pass the `voice_id` — PPT Master reads every slide's notes in that voice and embeds the result back into the PPTX.
 
 Full guide → [Use a cloned voice](./audio-narration.md#use-a-cloned-voice)
 
@@ -188,7 +219,7 @@ The [FAQ](./faq.md) is the living troubleshooting reference — continuously upd
 | Situation | First thing to try |
 |---|---|
 | The AI drifts or forgets a step | Ask it to re-read `skills/ppt-master/SKILL.md`, `skills/ppt-master/workflows/routing.md`, and the selected route authority. |
-| Visual quality disappoints | Switch to a large-context Claude model + `gpt-image-2` — the harness sets the floor, the model sets the ceiling. |
+| Visual quality disappoints | Point to a specific slide and describe the change you want. Share a visual reference or enable optional AI image generation for custom artwork. |
 | Text overflows or elements overlap | Re-run that page, or fix it in live preview; see the [FAQ](./faq.md). |
 | No image-generation API key | Use the host's native image tool when available; otherwise zero-config web search still works. See the [FAQ](./faq.md). |
 | Animations or some effects look off in another app | Microsoft PowerPoint is the primary motion-validation target. Keynote / WPS / LibreOffice can open the `.pptx`, but may remap or omit individual effects or Start semantics; validate motion-critical delivery in PowerPoint. |

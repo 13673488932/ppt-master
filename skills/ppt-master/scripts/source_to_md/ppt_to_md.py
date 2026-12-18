@@ -45,7 +45,9 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from console_encoding import configure_utf8_stdio  # noqa: E402
 from _batch import run_path_batch  # noqa: E402
 from _conversion_profile import write_conversion_profile_best_effort  # noqa: E402
+from _markdown_text import escape_markdown_text  # noqa: E402
 from _omml_latex import _local_name, _omml_to_latex  # noqa: E402
+from pptx_ooxml.chart_read import _cache_values  # noqa: E402
 from pptx_ooxml.diagram_read import (  # noqa: E402
     read_smartart_diagrams,
     smartart_to_markdown,
@@ -367,12 +369,12 @@ def _paragraph_to_markdown(
         if not current_text:
             return
         if current_url is None:
-            parts.append(current_text)
+            parts.append(escape_markdown_text(current_text))
             return
         lead = current_text[: len(current_text) - len(current_text.lstrip())]
         trail = current_text[len(current_text.rstrip()):]
         core = current_text.strip()
-        display = _escape_md_link_text(core) if core else current_url
+        display = escape_markdown_text(core or current_url)
         parts.append(f"{lead}[{display}]({current_url}){trail}")
 
     has_run_hyperlink = False
@@ -384,7 +386,10 @@ def _paragraph_to_markdown(
             continue
         if child.tag == OFFICE_MATH_TAG:
             # python-pptx's runs also skip Office Math; keep it as LaTeX.
-            current_text += _office_math_markdown(child)
+            flush()
+            current_text = ""
+            current_url = None
+            parts.append(_office_math_markdown(child))
             continue
         if tag not in {"r", "fld"}:
             continue
@@ -416,7 +421,7 @@ def _apply_shape_click_action(text: str, shape: object) -> str:
     target = _shape_click_target(shape)
     if target is None:
         return text
-    return f"[{_escape_md_link_text(text)}]({target})"
+    return f"[{text}]({target})"
 
 
 def _shape_click_target(shape: object) -> str | None:
@@ -573,7 +578,24 @@ def text_frame_to_markdown(
     paragraphs = []
     counters = {}
     previous_list = False
-    number_jump = False
+    list_run_start: int | None = None
+    list_run_jump = False
+
+    def _flush_list_run() -> None:
+        nonlocal list_run_start, list_run_jump
+        if list_run_jump and list_run_start is not None:
+            # Markdown renderers renumber jumps/restarts. Literal labels retain
+            # each source number even when native list semantics cannot map.
+            for idx in range(list_run_start, len(paragraphs)):
+                paragraphs[idx] = re.sub(
+                    r"^(\s*\d+)([.)]) ",
+                    r"\1\\\2 ",
+                    paragraphs[idx],
+                    flags=re.M,
+                )
+        list_run_start = None
+        list_run_jump = False
+
     style_shape = shape if shape is not None else getattr(text_frame, "_parent", None)
     for paragraph in visible_paragraphs:
         text = _escape_readback_control_lines(
@@ -601,12 +623,13 @@ def text_frame_to_markdown(
             else:
                 number = previous[1] + 1 if previous and previous[0] == scheme else 1
             if previous and previous[0] == scheme and number != previous[1] + 1:
-                number_jump = True
+                list_run_jump = True
             counters[level] = (scheme, number)
             marker = _numbered_marker(number, scheme)
         else:
             marker = "-"
             if kind == "buNone":
+                _flush_list_run()
                 counters.clear()
         if paragraphs:
             literal_numbered = bool(re.match(r"^\d+[.)]\s", text))
@@ -614,18 +637,16 @@ def text_frame_to_markdown(
             paragraphs.append("\n" if (list_like and previous_list) or
                               (literal_numbered and previous_numbered) else "\n\n")
         if list_like:
+            if list_run_start is None:
+                list_run_start = len(paragraphs)
             indent = "  " * max(paragraph.level, 0)
             paragraphs.append(f"{indent}{marker} {text}")
         else:
             paragraphs.append(text)
         previous_list = list_like
 
-    markdown = "".join(paragraphs)
-    if number_jump:
-        # Markdown renderers renumber jumps/restarts. Literal labels retain
-        # each source number even when native list semantics cannot map.
-        markdown = re.sub(r"^(\s*)(\d+)\. ", r"\1\2\\. ", markdown, flags=re.M)
-    return markdown
+    _flush_list_run()
+    return "".join(paragraphs)
 
 
 def table_to_markdown(table: object, shape: object = None) -> str:
@@ -674,8 +695,11 @@ def _format_chart_value(value: object) -> str:
 def _chart_title_text(chart: object) -> str:
     """Return the chart's own visible title text, if it has one."""
     try:
-        if chart.has_title and chart.chart_title.has_text_frame:
-            return chart.chart_title.text_frame.text
+        if chart.has_title:
+            title = chart.chart_title
+            if title.has_text_frame:
+                return title.text_frame.text
+            return "\n".join(str(v) for v in _cache_values(title._element.find(qn("c:tx"))) if v is not None)
     except (ValueError, AttributeError, KeyError):
         pass
     return ""
@@ -696,10 +720,9 @@ def _chart_header(chart: object, name: str) -> tuple[str, str]:
     except (ValueError, AttributeError, KeyError):
         chart_type = ""
     raw_name = "" if name is None else str(name)
-    chart_name = (
-        normalize_text(_chart_title_text(chart) or raw_name).replace("\n", " ")
-        or "Chart"
-    )
+    title_text = normalize_text(_chart_title_text(chart)).replace("\n", " ")
+    fallback_name = normalize_text(raw_name).replace("\n", " ")
+    chart_name = escape_markdown_text(title_text or fallback_name or "Chart")
     header = f"> [Chart] {chart_name}" + (f" — {chart_type}" if chart_type else "")
     return header, chart_type
 
@@ -886,6 +909,30 @@ def _xy_chart_to_markdown(
     return "\n".join(lines)
 
 
+def _chart_date_category_note(chart: object, series: list[object]) -> str:
+    """Describe numeric date categories without changing their cached values."""
+    chart_space = getattr(chart, "_chartSpace", None)
+    if chart_space is None:
+        return ""
+    date_axes = chart_space.findall(".//" + qn("c:dateAx"))
+    if not date_axes:
+        return ""
+    date1904 = chart_space.find(qn("c:date1904"))
+    system = "1904" if date1904 is not None and date1904.get("val", "1") in {"1", "true"} else "1900"
+    formats = []
+    for item in series:
+        element = _chart_series_element(item)
+        category = element.find(qn("c:cat")) if element is not None else None
+        if category is not None:
+            formats.extend(node.text for node in category.findall(".//" + qn("c:formatCode")) if node.text)
+    for axis in date_axes:
+        number_format = axis.find(qn("c:numFmt"))
+        if number_format is not None and number_format.get("formatCode"):
+            formats.append(number_format.get("formatCode"))
+    format_text = escape_markdown_text(" / ".join(dict.fromkeys(formats)) or "unspecified")
+    return f"> [Chart categories: Excel date serials; date system: {system}; format: {format_text}]"
+
+
 def _category_chart_to_markdown(chart: object, series: list[object], header: str) -> str:
     """Render a conventional category chart through python-pptx's public API."""
     categories: list[str] = []
@@ -898,9 +945,17 @@ def _category_chart_to_markdown(chart: object, series: list[object], header: str
     try:
         plots = list(chart.plots)
         if plots:
+            plot_categories = plots[0].categories
+            if getattr(plot_categories, "depth", 1) > 1:
+                labels = [("",)] * len(plot_categories)
+                for leaf, path in zip(plot_categories.levels[0], plot_categories.flattened_labels):
+                    if 0 <= leaf.idx < len(labels):
+                        labels[leaf.idx] = path
+            else:
+                labels = ((category,) for category in plot_categories)
             categories = [
-                escape_table_cell(str(category)) if category is not None else ""
-                for category in plots[0].categories
+                escape_table_cell(" / ".join(str(label) if label is not None else "" for label in path))
+                for path in labels
             ]
     except (ValueError, TypeError, IndexError, AttributeError, KeyError):
         if has_category_xml:
@@ -940,6 +995,9 @@ def _category_chart_to_markdown(chart: object, series: list[object], header: str
         series_name for series_name, _ in series_data
     ]
     lines = [header]
+    date_note = _chart_date_category_note(chart, series)
+    if date_note:
+        lines.append(date_note)
     lines.extend(_chart_warning_lines(warnings))
     lines.extend([
         "",
